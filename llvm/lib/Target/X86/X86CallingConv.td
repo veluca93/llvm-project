@@ -533,7 +533,22 @@ def RetCC_X86_64_Elastic : CallingConv<[
            CCAssignToReg<[XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7,
                           XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15]>>,
 
-  // Everything else (256/512-bit vectors, x87) as in the C convention.
+  // 256- and 512-bit vectors use all YMM/ZMM registers. Only correct if the
+  // caller and the callee have the same vector features.
+  CCIfType<[v32i8, v16i16, v8i32, v4i64, v16f16, v16bf16, v8f32, v4f64],
+           CCIfSubtarget<"hasAVX()",
+           CCAssignToReg<[YMM0, YMM1, YMM2, YMM3, YMM4, YMM5, YMM6, YMM7,
+                          YMM8, YMM9, YMM10, YMM11, YMM12, YMM13, YMM14,
+                          YMM15]>>>,
+  CCIfType<[v64i8, v32i16, v16i32, v8i64, v32f16, v32bf16, v16f32, v8f64],
+           CCIfSubtarget<"hasAVX512()",
+           CCAssignToReg<[ZMM0, ZMM1, ZMM2, ZMM3, ZMM4, ZMM5, ZMM6, ZMM7,
+                          ZMM8, ZMM9, ZMM10, ZMM11, ZMM12, ZMM13, ZMM14, ZMM15,
+                          ZMM16, ZMM17, ZMM18, ZMM19, ZMM20, ZMM21, ZMM22,
+                          ZMM23, ZMM24, ZMM25, ZMM26, ZMM27, ZMM28, ZMM29,
+                          ZMM30, ZMM31]>>>,
+
+  // Everything else (mask vectors, x87) as in the C convention.
   CCDelegateTo<RetCC_X86_64_C>
 ]>;
 
@@ -1168,8 +1183,22 @@ def CC_X86_64_Elastic : CallingConv<[
                           XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14,
                           XMM15]>>>,
 
-  // Everything else (256/512-bit vectors, mask vectors, stack slots) as in the
-  // C convention.
+  // 256- and 512-bit vectors use all YMM/ZMM registers. Only correct if the
+  // caller and the callee have the same vector features.
+  CCIfType<[v32i8, v16i16, v8i32, v4i64, v16f16, v16bf16, v8f32, v4f64],
+           CCIfSubtarget<"hasAVX()",
+           CCAssignToReg<[YMM0, YMM1, YMM2, YMM3, YMM4, YMM5, YMM6, YMM7,
+                          YMM8, YMM9, YMM10, YMM11, YMM12, YMM13, YMM14,
+                          YMM15]>>>,
+  CCIfType<[v64i8, v32i16, v16i32, v8i64, v32f16, v32bf16, v16f32, v8f64],
+           CCIfSubtarget<"hasAVX512()",
+           CCAssignToReg<[ZMM0, ZMM1, ZMM2, ZMM3, ZMM4, ZMM5, ZMM6, ZMM7,
+                          ZMM8, ZMM9, ZMM10, ZMM11, ZMM12, ZMM13, ZMM14, ZMM15,
+                          ZMM16, ZMM17, ZMM18, ZMM19, ZMM20, ZMM21, ZMM22,
+                          ZMM23, ZMM24, ZMM25, ZMM26, ZMM27, ZMM28, ZMM29,
+                          ZMM30, ZMM31]>>>,
+
+  // Everything else (mask vectors, stack slots) as in the C convention.
   CCDelegateTo<CC_X86_64_C>
 ]>;
 
