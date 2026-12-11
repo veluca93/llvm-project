@@ -16,8 +16,38 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
+
+namespace {
+/// Register orders of the experimental X86_64_Elastic convention.
+enum class ElasticVariant {
+  /// Arguments in SysV order, then R12-R15; returns in caller-saved registers
+  /// first.
+  Base,
+  /// Arguments as in Base; returns in argument order, with RDI replaced by RAX.
+  A,
+  /// Returns in argument order.
+  B,
+  /// Arguments in return order (RAX first).
+  C,
+};
+} // namespace
+
+static cl::opt<ElasticVariant> X86ElasticVariant(
+    "x86-elastic-variant", cl::Hidden, cl::init(ElasticVariant::Base),
+    cl::desc("Register order of the experimental x86_64 elastic convention"),
+    cl::values(clEnumValN(ElasticVariant::Base, "base", "Default order"),
+               clEnumValN(ElasticVariant::A, "a",
+                          "Return in argument order, RAX first"),
+               clEnumValN(ElasticVariant::B, "b", "Return in argument order"),
+               clEnumValN(ElasticVariant::C, "c",
+                          "Pass arguments in return order")));
+
+static bool isElasticVariant(ElasticVariant V) {
+  return X86ElasticVariant == V;
+}
 
 /// When regcall calling convention compiled to 32 bit arch, special treatment
 /// is required for 64 bit masks.
@@ -341,11 +371,12 @@ static bool CC_X86_64_Pointer(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
 }
 
 /// Special handling for i128: Either allocate the value to two consecutive
-/// i64 registers, or to the stack. Do not partially allocate in registers,
-/// and do not reserve any registers when allocating to the stack.
-static bool CC_X86_64_I128(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
-                           CCValAssign::LocInfo &LocInfo,
-                           ISD::ArgFlagsTy &ArgFlags, CCState &State) {
+/// i64 registers from \p Regs, or to the stack. Do not partially allocate in
+/// registers, and do not reserve any registers when allocating to the stack.
+static bool assignI128ToRegsOrStack(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
+                                    CCValAssign::LocInfo &LocInfo,
+                                    ISD::ArgFlagsTy &ArgFlags, CCState &State,
+                                    ArrayRef<MCPhysReg> Regs) {
   assert(ValVT == MVT::i64 && "Should have i64 parts");
   SmallVectorImpl<CCValAssign> &PendingMembers = State.getPendingLocs();
   PendingMembers.push_back(
@@ -357,8 +388,6 @@ static bool CC_X86_64_I128(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
   unsigned NumRegs = PendingMembers.size();
   assert(NumRegs == 2 && "Should have two parts");
 
-  static const MCPhysReg Regs[] = {X86::RDI, X86::RSI, X86::RDX,
-                                   X86::RCX, X86::R8,  X86::R9};
   ArrayRef<MCPhysReg> Allocated = State.AllocateRegBlock(Regs, NumRegs);
   if (!Allocated.empty()) {
     PendingMembers[0].convertToReg(Allocated[0]);
@@ -372,6 +401,31 @@ static bool CC_X86_64_I128(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
   State.addLoc(PendingMembers[1]);
   PendingMembers.clear();
   return true;
+}
+
+static bool CC_X86_64_I128(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
+                           CCValAssign::LocInfo &LocInfo,
+                           ISD::ArgFlagsTy &ArgFlags, CCState &State) {
+  static const MCPhysReg Regs[] = {X86::RDI, X86::RSI, X86::RDX,
+                                   X86::RCX, X86::R8,  X86::R9};
+  return assignI128ToRegsOrStack(ValNo, ValVT, LocVT, LocInfo, ArgFlags, State,
+                                 Regs);
+}
+
+static bool CC_X86_64_Elastic_I128(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
+                                   CCValAssign::LocInfo &LocInfo,
+                                   ISD::ArgFlagsTy &ArgFlags, CCState &State) {
+  static const MCPhysReg Regs[] = {X86::RDI, X86::RSI, X86::RDX, X86::RCX,
+                                   X86::R8,  X86::R9,  X86::R12, X86::R13,
+                                   X86::R14, X86::R15};
+  static const MCPhysReg RegsC[] = {X86::RAX, X86::RDX, X86::RCX, X86::RSI,
+                                    X86::RDI, X86::R8,  X86::R9,  X86::R12,
+                                    X86::R13, X86::R14, X86::R15};
+  if (isElasticVariant(ElasticVariant::C))
+    return assignI128ToRegsOrStack(ValNo, ValVT, LocVT, LocInfo, ArgFlags,
+                                   State, RegsC);
+  return assignI128ToRegsOrStack(ValNo, ValVT, LocVT, LocInfo, ArgFlags, State,
+                                 Regs);
 }
 
 /// Special handling for i128 and fp128: on x86-32, i128 and fp128 get legalized

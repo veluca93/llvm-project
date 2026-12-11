@@ -297,6 +297,12 @@ namespace CallingConv {
     /// stateless compartment.
     CHERIoT_LibraryCall = 127,
 
+    /// Experimental x86-64 convention: SysV, plus R12-R15 as integer argument
+    /// registers 7-10, XMM8-XMM15 as vector argument registers, and up to 13
+    /// GPRs / 16 XMMs for return values. R12-R15 remain callee-saved unless a
+    /// given call uses them for arguments or return values.
+    X86_64_Elastic = 128,
+
     /// The highest possible ID. Must be some 2^k - 1.
     MaxID = 1023
   };

@@ -468,10 +468,82 @@ def RetCC_X86_32 : CallingConv<[
   CCDelegateTo<RetCC_X86_32_C>
 ]>;
 
+// X86-64 "elastic" return-value convention. Caller-saved registers are used
+// first; R12-R15 are only used for large return values, and are then treated as
+// clobbered by that call (see shouldDisableRetRegFromCSR).
+def RetCC_X86_64_Elastic : CallingConv<[
+  CCIfType<[f16, f32, f64, f128],
+           CCAssignToReg<[XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7,
+                          XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15]>>,
+
+  CCIfType<[v1i1, i1], CCPromoteToType<i8>>,
+
+  // Variant A: argument order, with RAX in place of RDI.
+  CCIf<"isElasticVariant(ElasticVariant::A)", CCIfType<[i8],
+    CCAssignToReg<[AL, SIL, DL, CL, R8B, R9B, R12B, R13B, R14B, R15B, DIL,
+                   R10B, R11B]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::A)", CCIfType<[i16],
+    CCAssignToReg<[AX, SI, DX, CX, R8W, R9W, R12W, R13W, R14W, R15W, DI,
+                   R10W, R11W]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::A)", CCIfType<[i32],
+    CCAssignToReg<[EAX, ESI, EDX, ECX, R8D, R9D, R12D, R13D, R14D, R15D, EDI,
+                   R10D, R11D]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::A)", CCIfType<[i64],
+    CCAssignToReg<[RAX, RSI, RDX, RCX, R8, R9, R12, R13, R14, R15, RDI,
+                   R10, R11]>>>,
+
+  // Variant B: argument order.
+  CCIf<"isElasticVariant(ElasticVariant::B)", CCIfType<[i8],
+    CCAssignToReg<[DIL, SIL, DL, CL, R8B, R9B, R12B, R13B, R14B, R15B, AL,
+                   R10B, R11B]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::B)", CCIfType<[i16],
+    CCAssignToReg<[DI, SI, DX, CX, R8W, R9W, R12W, R13W, R14W, R15W, AX,
+                   R10W, R11W]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::B)", CCIfType<[i32],
+    CCAssignToReg<[EDI, ESI, EDX, ECX, R8D, R9D, R12D, R13D, R14D, R15D, EAX,
+                   R10D, R11D]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::B)", CCIfType<[i64],
+    CCAssignToReg<[RDI, RSI, RDX, RCX, R8, R9, R12, R13, R14, R15, RAX,
+                   R10, R11]>>>,
+
+  // Variant C uses the same order as arguments (see CC_X86_64_Elastic).
+  CCIf<"isElasticVariant(ElasticVariant::C)", CCIfType<[i8],
+    CCAssignToReg<[AL, DL, CL, SIL, DIL, R8B, R9B, R12B, R13B, R14B, R15B,
+                   R10B, R11B]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::C)", CCIfType<[i16],
+    CCAssignToReg<[AX, DX, CX, SI, DI, R8W, R9W, R12W, R13W, R14W, R15W,
+                   R10W, R11W]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::C)", CCIfType<[i32],
+    CCAssignToReg<[EAX, EDX, ECX, ESI, EDI, R8D, R9D, R12D, R13D, R14D, R15D,
+                   R10D, R11D]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::C)", CCIfType<[i64],
+    CCAssignToReg<[RAX, RDX, RCX, RSI, RDI, R8, R9, R12, R13, R14, R15,
+                   R10, R11]>>>,
+
+  CCIfType<[i8], CCAssignToReg<[AL, DL, CL, SIL, DIL, R8B, R9B, R10B, R11B,
+                                R12B, R13B, R14B, R15B]>>,
+  CCIfType<[i16], CCAssignToReg<[AX, DX, CX, SI, DI, R8W, R9W, R10W, R11W,
+                                 R12W, R13W, R14W, R15W]>>,
+  CCIfType<[i32], CCAssignToReg<[EAX, EDX, ECX, ESI, EDI, R8D, R9D, R10D, R11D,
+                                 R12D, R13D, R14D, R15D]>>,
+  CCIfType<[i64], CCAssignToReg<[RAX, RDX, RCX, RSI, RDI, R8, R9, R10, R11,
+                                 R12, R13, R14, R15]>>,
+
+  CCIfType<[v16i8, v8i16, v4i32, v2i64, v8f16, v8bf16, v4f32, v2f64],
+           CCAssignToReg<[XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7,
+                          XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15]>>,
+
+  // Everything else (256/512-bit vectors, x87) as in the C convention.
+  CCDelegateTo<RetCC_X86_64_C>
+]>;
+
 // This is the root return-value convention for the X86-64 backend.
 def RetCC_X86_64 : CallingConv<[
   // HiPE uses RetCC_X86_64_HiPE
   CCIfCC<"CallingConv::HiPE", CCDelegateTo<RetCC_X86_64_HiPE>>,
+
+  // Experimental elastic convention.
+  CCIfCC<"CallingConv::X86_64_Elastic", CCDelegateTo<RetCC_X86_64_Elastic>>,
 
   // Handle AnyReg calls.
   CCIfCC<"CallingConv::AnyReg", CCDelegateTo<RetCC_X86_64_AnyReg>>,
@@ -1057,6 +1129,50 @@ def CC_X86_64_Preserve_None : CallingConv<[
   CCDelegateTo<CC_X86_64_C>
 ]>;
 
+// Experimental "elastic" convention: SysV with R12-R15 as integer argument
+// registers 7-10 and XMM8-XMM15 as vector argument registers 9-16. R12-R15 stay
+// callee-saved for calls that do not use them for arguments (see
+// shouldDisableArgRegFromCSR), so calls with at most 6 integer and 8 vector
+// arguments behave exactly like SysV calls.
+def CC_X86_64_Elastic : CallingConv<[
+  // Must come before the register rules so that byval arguments get the
+  // caller-side copy (see CC_X86_64_Preserve_None).
+  CCIfByVal<CCPassByVal<8, 8>>,
+
+  CCIfType<[i1, i8, i16, v1i1], CCPromoteToType<i32>>,
+
+  CCIfNest<CCAssignToReg<[R10]>>,
+
+  // Variant C: the same order as return values, starting with RAX.
+  CCIf<"isElasticVariant(ElasticVariant::C)", CCIfType<[i32],
+    CCAssignToReg<[EAX, EDX, ECX, ESI, EDI, R8D, R9D, R12D, R13D, R14D,
+                   R15D]>>>,
+  CCIf<"isElasticVariant(ElasticVariant::C)",
+    CCIfType<[i64], CCIfConsecutiveRegs<CCCustom<"CC_X86_64_Elastic_I128">>>>,
+  CCIf<"isElasticVariant(ElasticVariant::C)", CCIfType<[i64],
+    CCAssignToReg<[RAX, RDX, RCX, RSI, RDI, R8, R9, R12, R13, R14, R15]>>>,
+
+  CCIfType<[i32], CCAssignToReg<[EDI, ESI, EDX, ECX, R8D, R9D,
+                                 R12D, R13D, R14D, R15D]>>,
+
+  // i128 is passed in two consecutive registers or on the stack, never split.
+  CCIfType<[i64], CCIfConsecutiveRegs<CCCustom<"CC_X86_64_Elastic_I128">>>,
+
+  CCIfType<[i64], CCAssignToReg<[RDI, RSI, RDX, RCX, R8, R9,
+                                 R12, R13, R14, R15]>>,
+
+  CCIfType<[f16, f32, f64, f128, v16i8, v8i16, v4i32, v2i64, v8f16, v8bf16,
+            v4f32, v2f64],
+           CCIfSubtarget<"hasSSE1()",
+           CCAssignToReg<[XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7,
+                          XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14,
+                          XMM15]>>>,
+
+  // Everything else (256/512-bit vectors, mask vectors, stack slots) as in the
+  // C convention.
+  CCDelegateTo<CC_X86_64_C>
+]>;
+
 //===----------------------------------------------------------------------===//
 // X86 Root Argument Calling Conventions
 //===----------------------------------------------------------------------===//
@@ -1097,6 +1213,7 @@ def CC_X86_64 : CallingConv<[
     CCIfSubtarget<"isTargetWin64()", CCDelegateTo<CC_X86_Win64_RegCall>>>,
   CCIfCC<"CallingConv::X86_RegCall", CCDelegateTo<CC_X86_SysV64_RegCall>>,
   CCIfCC<"CallingConv::PreserveNone", CCDelegateTo<CC_X86_64_Preserve_None>>,
+  CCIfCC<"CallingConv::X86_64_Elastic", CCDelegateTo<CC_X86_64_Elastic>>,
   CCIfCC<"CallingConv::X86_INTR", CCCustom<"CC_X86_Intr">>,
 
   // Mingw64 and native Win64 use Win64 CC

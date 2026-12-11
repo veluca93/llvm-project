@@ -56,6 +56,7 @@ static bool shouldDisableRetRegFromCSR(CallingConv::ID CC) {
   case CallingConv::X86_RegCall:
   case CallingConv::PreserveMost:
   case CallingConv::PreserveAll:
+  case CallingConv::X86_64_Elastic:
     return true;
   }
 }
@@ -64,7 +65,29 @@ static bool shouldDisableRetRegFromCSR(CallingConv::ID CC) {
 /// callee-saved-registers (TargetRegistryInfo::getCalleeSavedRegs()) based on
 /// the parameters.
 static bool shouldDisableArgRegFromCSR(CallingConv::ID CC) {
-  return CC == CallingConv::X86_RegCall;
+  return CC == CallingConv::X86_RegCall || CC == CallingConv::X86_64_Elastic;
+}
+
+/// The elastic convention is only defined for SysV x86-64 and for
+/// non-variadic functions without Swift parameter attributes.
+template <typename ArgT>
+static void checkElasticCCSupported(CallingConv::ID CC, bool IsVarArg,
+                                    const X86Subtarget &Subtarget,
+                                    const SmallVectorImpl<ArgT> &Args) {
+  if (CC != CallingConv::X86_64_Elastic)
+    return;
+  if (!Subtarget.is64Bit() || Subtarget.isTarget64BitILP32() ||
+      Subtarget.isCallingConvWin64(CC) || Subtarget.isTargetWin64() ||
+      Subtarget.isTargetUEFI64())
+    reportFatalUsageError(
+        "x86_64_elasticcc is only supported on SysV x86-64 targets");
+  if (IsVarArg)
+    reportFatalUsageError("x86_64_elasticcc does not support varargs");
+  for (const ArgT &Arg : Args)
+    if (Arg.Flags.isSwiftSelf() || Arg.Flags.isSwiftAsync() ||
+        Arg.Flags.isSwiftError())
+      reportFatalUsageError(
+          "Swift attributes can't be used with x86_64_elasticcc");
 }
 
 static std::pair<MVT, unsigned>
@@ -1167,8 +1190,9 @@ SDValue X86TargetLowering::LowerCallResult(
     // In some calling conventions we need to remove the used registers
     // from the register mask.
     if (RegMask) {
-      for (MCPhysReg SubReg : TRI->subregs_inclusive(VA.getLocReg()))
-        RegMask[SubReg / 32] &= ~(1u << (SubReg % 32));
+      for (MCRegAliasIterator AI(VA.getLocReg(), TRI, /*IncludeSelf=*/true);
+           AI.isValid(); ++AI)
+        RegMask[*AI / 32] &= ~(1u << (*AI % 32));
     }
 
     // Report an error if there was an attempt to return FP values via XMM
@@ -1298,6 +1322,7 @@ static bool mayTailCallThisCC(CallingConv::ID CC) {
   case CallingConv::Win64:
   case CallingConv::X86_64_SysV:
   case CallingConv::PreserveNone:
+  case CallingConv::X86_64_Elastic:
   // Callee pop conventions:
   case CallingConv::X86_ThisCall:
   case CallingConv::X86_StdCall:
@@ -1736,6 +1761,8 @@ SDValue X86TargetLowering::LowerFormalArguments(
           "cannot use x86_fp80 type with x87 disabled on x86_64 target");
   }
 
+  checkElasticCCSupported(CallConv, IsVarArg, Subtarget, Ins);
+
   assert(
       !(IsVarArg && canGuaranteeTCO(CallConv)) &&
       "Var args not supported with calling conv' regcall, fastcc, ghc or hipe");
@@ -2124,6 +2151,7 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   if (CallConv == CallingConv::X86_INTR)
     report_fatal_error("X86 interrupts may not be called directly");
 
+  checkElasticCCSupported(CallConv, isVarArg, Subtarget, Outs);
   // Set type id for call site info.
   setTypeIdForCallsiteInfo(CB, MF, CSInfo);
 
@@ -2172,6 +2200,24 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   if (IsMustTail && !isTailCall)
     report_fatal_error("failed to perform tail call elimination on a call "
                        "site marked musttail");
+
+  // A musttail call skips the sibcall checks, including the one that makes
+  // sure the callee preserves every register the caller must preserve. With
+  // the elastic convention, the callee clobbers the R12-R15 registers it takes
+  // arguments in, so those must not be callee-saved in the caller.
+  if (IsMustTail && CallConv == CallingConv::X86_64_Elastic) {
+    const MCPhysReg *CallerCSRs = MF.getRegInfo().getCalleeSavedRegs();
+    const TargetRegisterInfo *TRI = Subtarget.getRegisterInfo();
+    for (const CCValAssign &VA : ArgLocs) {
+      if (!VA.isRegLoc())
+        continue;
+      for (const MCPhysReg *CSR = CallerCSRs; *CSR; ++CSR)
+        if (TRI->regsOverlap(*CSR, VA.getLocReg()))
+          reportFatalUsageError(
+              "musttail call with x86_64_elasticcc would clobber a register "
+              "that is callee-saved in the caller");
+    }
+  }
 
   assert(!(isVarArg && canGuaranteeTCO(CallConv)) &&
          "Var args not supported with calling convention fastcc, ghc or hipe");
@@ -2682,12 +2728,15 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
     unsigned RegMaskSize = MachineOperand::getRegMaskSize(TRI->getNumRegs());
     memcpy(RegMask, Mask, sizeof(RegMask[0]) * RegMaskSize);
 
-    // Make sure all sub registers of the argument registers are reset
-    // in the RegMask.
+    // Make sure all aliases of the argument registers are reset in the
+    // RegMask, not just the sub-registers: an i32 argument is assigned to e.g.
+    // R13D, and the callee then does not preserve R13 (see
+    // MachineRegisterInfo::disableCalleeSavedRegister).
     if (ShouldDisableArgRegs) {
       for (auto const &RegPair : RegsToPass)
-        for (MCPhysReg SubReg : TRI->subregs_inclusive(RegPair.first))
-          RegMask[SubReg / 32] &= ~(1u << (SubReg % 32));
+        for (MCRegAliasIterator AI(RegPair.first, TRI, /*IncludeSelf=*/true);
+             AI.isValid(); ++AI)
+          RegMask[*AI / 32] &= ~(1u << (*AI % 32));
     }
 
     // Create the RegMask Operand according to our updated mask.

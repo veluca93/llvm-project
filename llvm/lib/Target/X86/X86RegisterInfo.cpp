@@ -306,6 +306,10 @@ X86RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
     if (CallsEHReturn)
       return CSR_64EHRet_SaveList;
     return CSR_64_SaveList;
+  case CallingConv::X86_64_Elastic:
+    // Same static set as SysV. Registers used for arguments or return values
+    // are removed per function / per call during call lowering.
+    return CSR_64_SaveList;
   case CallingConv::X86_INTR:
     if (Is64Bit) {
       if (HasAVX512)
@@ -446,6 +450,7 @@ X86RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
                      : CSR_Win64_SwiftTail_RegMask;
     return CSR_64_SwiftTail_RegMask;
   case CallingConv::X86_64_SysV:
+  case CallingConv::X86_64_Elastic:
     return CSR_64_RegMask;
   case CallingConv::X86_INTR:
     if (Is64Bit) {
